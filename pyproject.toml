@@ -8,7 +8,9 @@ dependencies = [
     "black>=25.11.0",
     "isort>=7.0.0",
     "langchain>=1.0.7",
+    "langchain-classic>=1.0.0",
     "langchain-google-genai>=3.0.3",
     "langchain-ollama>=1.0.0",
+    "langsmith>=0.4.43",
     "python-dotenv>=1.2.1",
 ]
