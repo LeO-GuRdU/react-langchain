@@ -1,18 +1,12 @@
 import os
 from re import A
-from tabnanny import verbose
 from dotenv import load_dotenv
-from langchain.tools import tool
-from langchain_core.tools.render import render_text_description
-from langchain_core.tools import Tool
-from langchain_core.prompts import PromptTemplate
 from langchain_google_genai import ChatGoogleGenerativeAI
 from pydantic import BaseModel
-from langchain_core.agents import AgentAction, AgentFinish
-from typing import Union, List
-from langchain_classic.agents.output_parsers import ReActSingleInputOutputParser
-from langchain_classic.agents.format_scratchpad import format_log_to_str
+from typing import List
 from callbacks import AgentCallbackHandler
+from langchain_core.messages import HumanMessage, ToolMessage
+from langchain_core.tools import Tool, tool
 
 load_dotenv()
 
@@ -44,77 +38,43 @@ def main():
     print("Hello from ReAct-langchain!")
     tools = [get_text_length]
 
-    template = """
-	Answer the following questions as best you can. You have access to the following tools:
-
-	{tools}
-
-	Use the following format:
-
-	Question: the input question you must answer
-	Thought: you should always think about what to do
-	Action: the action to take, should be one of [{tool_names}]
-	Action Input: the input to the action
-		(then you will receive the tool result externally)
-	Thought: I now know the final answer
-	Final Answer: the final answer to the original input question
-
-	Begin!
-
-	Question: {input}
-	Thought: {agent_scratchpad}
-	"""
-
-    prompt = PromptTemplate.from_template(template).partial(
-        tools=render_text_description(tools),
-        tool_names=", ".join([tool.name for tool in tools]),
-    )
-
     google_api_key = os.getenv("GOOGLE_API_KEY")
     llm = ChatGoogleGenerativeAI(
         model="gemini-2.5-flash",
         temperature=0,
         api_key=google_api_key,
         callbacks=[AgentCallbackHandler()],
-        stop=["Observation:"],
         verbose=True,
     )
 
-    intermediate_steps: List[Union[AgentAction, AgentFinish]] = []
+    llm_with_tools = llm.bind_tools(tools)
 
-    agent = (
-        {
-            "input": lambda x: x["input"],
-            "agent_scratchpad": lambda x: format_log_to_str(x["agent_scratchpad"]),
-        }
-        | prompt
-        | llm
-        | ReActSingleInputOutputParser()
-    )
+    #Start conversation
+    messages = [HumanMessage(content="How many characters are in the word: 'Boquita'?")]
 
-    agent_step = ""
-    while not isinstance(agent_step, AgentFinish):
-        agent_step: Union[AgentAction, AgentFinish] = agent.invoke(
-            {
-                "input": "What is the length of the word Boca",
-                "agent_scratchpad": intermediate_steps,
-            }
-        )
-        print("Response:", agent_step)
+    while True:
+        ai_message = llm_with_tools.invoke(messages)
+        print("AI Message:", ai_message)
 
-        if isinstance(agent_step, AgentAction):
-            name = agent_step.tool
-            tool_to_use = find_tool_by_name(tools, name)
-            tool_input = agent_step.tool_input
+        # If the model decides to call tools, execute them and return results
+        tool_calls = getattr(ai_message, "tool_calls", None) or []
+        if len(tool_calls) > 0:
+            messages.append(ai_message)
+            for tool_call in tool_calls:
+                # tool_call is typically a dict with keys: id, type, name, args
+                tool_name = tool_call.get("name")
+                tool_args = tool_call.get("args", {})
+                tool_call_id = tool_call.get("id")
+                tool_to_use = find_tool_by_name(tools, tool_name)
+                observation = tool_to_use.invoke(tool_args)
+                print(f"Tool Observation for {tool_name}: {observation}")
+                messages.append(ToolMessage(content=str(observation), tool_call_id=tool_call_id))
+            # Continue loop to allow the model to use the observations
+            continue
 
-            observation = tool_to_use.func(str(tool_input))
-            print("Observation:", observation)
-            intermediate_steps.append((agent_step, str(observation)))
-
-    if isinstance(agent_step, AgentFinish):
-        print(agent_step, AgentFinish)
-
-    print("Final Response:", agent_step)
+        # No tool calls -> final answer
+        print(ai_message.content)
+        break
 
 
 if __name__ == "__main__":
